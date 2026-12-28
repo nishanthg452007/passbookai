@@ -53,6 +53,7 @@ async function removeDoc(d){
  (await all$(col('correction_history').where('doc','==',d.id))).forEach(h=>b.delete(col('correction_history').doc(h._id)));
  b.delete(ref);b.set(col('activity').doc(),l);await wait(b.commit());return l;
 }
+const num=v=>v===''||v==null?null:Number(String(v).replace(/[,₹\s]/g,''));
 const validDate=s=>{const m=/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/.exec(s||'');if(!m)return false;const d=new Date(m[3],m[2]-1,m[1]);return d.getDate()==+m[1]&&d.getMonth()==m[2]-1};
 
 function issues(rows,i){
