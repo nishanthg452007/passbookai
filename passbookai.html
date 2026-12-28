@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PassbookAI</title>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.26.4/babel.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-app-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-auth-compat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-firestore-compat.js"></script>
+
+<style>
+.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px}
+.btn{background:#14285a;color:#fff;border-radius:8px;padding:6px 14px;font-size:14px}.btn:disabled{opacity:.4}
+.alt{background:#e0f0ff;color:#14285a}
+td,th{padding:6px;text-align:left;vertical-align:top}
+@media print{.noprint{display:none!important}}
+</style></head><body class="bg-slate-100 text-slate-800"><div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect}=React;
+const F=['date','description','deposit','withdrawal','balance'];
+const now=()=>new Date().toLocaleString('en-IN');
+const blank={docs:[],log:[],history:[],name:'Club Treasurer'};
+firebase.initializeApp({apiKey:"AIzaSyCQmgbBXnnOzxvsUicA0I40izSx5YdhA14",authDomain:"passbook-ai.firebaseapp.com",projectId:"passbook-ai",storageBucket:"passbook-ai.firebasestorage.app",messagingSenderId:"850725627392",appId:"1:850725627392:web:f679441875fb03e00b9ae5",measurementId:"G-TD0CQFM2W1"});
+const fs=firebase.firestore(),auth=firebase.auth();
+const home=()=>fs.collection('users').doc(auth.currentUser.uid),col=n=>home().collection(n);
+const clean=o=>JSON.parse(JSON.stringify(o));
+const wait=p=>Promise.race([p,new Promise((_,no)=>setTimeout(()=>no(new Error('No confirmation from Firestore in 20 s. Check your connection, then refresh to see what was saved.')),20000))]);
+const all$=async q=>(await wait(q.get({source:'server'}))).docs.map(d=>({...d.data(),_id:d.id}));
+const entry=(m,name)=>({m:m+(name?` — ${name}`:''),at:now(),ts:Date.now()});
+async function loadAll(){
+ if(!auth.currentUser){await new Promise(ok=>{const off=auth.onAuthStateChanged(()=>{off();ok()})});if(!auth.currentUser)await wait(auth.signInAnonymously())}
+ const [books,tx,history,log,me]=await Promise.all([all$(col('passbooks')),all$(col('transactions')),all$(col('correction_history')),all$(col('activity')),wait(home().get({source:'server'}))]);
+ const docs=await Promise.all(books.sort((a,b)=>b.id-a.id).map(async b=>({id:b.id,name:b.name,at:b.at,demo:b.demo,
+  pages:(await all$(col('passbooks').doc(b._id).collection('pages'))).sort((x,y)=>x.n-y.n).map(x=>x.data),
+  rows:tx.filter(t=>t.pid===b.id).sort((x,y)=>x.n-y.n).map(t=>t.row)})));
+ const newest=(a,b)=>b.ts-a.ts;
+ return{docs,history:history.sort(newest),log:log.sort(newest),name:me.data()?.name||blank.name};
+}
+const putRows=(batch,d)=>d.rows.forEach((row,n)=>batch.set(col('transactions').doc(`${d.id}_${n}`),clean({pid:d.id,n,row,updatedAt:Date.now()})));
+async function createDoc(d){
+ const ref=col('passbooks').doc(String(d.id));
+ for(let n=0;n<d.pages.length;n++){if(d.pages[n].length>1e6)throw new Error(`Page ${n+1} is too large for Firestore. Upload a smaller or cropped image.`);await wait(ref.collection('pages').doc(String(n)).set({n,data:d.pages[n]}))}
+ const b=fs.batch(),l=entry('Document added',d.name);
+ b.set(ref,clean({id:d.id,name:d.name,at:d.at,demo:!!d.demo}));putRows(b,d);b.set(col('activity').doc(),l);
+ await wait(b.commit());return l;
+}
+async function removeDoc(d){
+ const ref=col('passbooks').doc(String(d.id)),b=fs.batch(),l=entry('Document deleted',d.name);
+ d.rows.forEach((_,n)=>b.delete(col('transactions').doc(`${d.id}_${n}`)));d.pages.forEach((_,n)=>b.delete(ref.collection('pages').doc(String(n))));
+ (await all$(col('correction_history').where('doc','==',d.id))).forEach(h=>b.delete(col('correction_history').doc(h._id)));
+ b.delete(ref);b.set(col('activity').doc(),l);await wait(b.commit());return l;
+}
+const validDate=s=>{const m=/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/.exec(s||'');if(!m)return false;const d=new Date(m[3],m[2]-1,m[1]);return d.getDate()==+m[1]&&d.getMonth()==m[2]-1};
+
+function issues(rows,i){
+ const r=rows[i],v=r.val,out=[];
+ if(!validDate(v.date))out.push('Date is missing or invalid (use DD/MM/YYYY).');
+ ['deposit','withdrawal','balance'].forEach(k=>{if(v[k]===''||v[k]==null)out.push(`${k} is missing.`);else if(isNaN(num(v[k]))||num(v[k])<0)out.push(`${k} is not a valid amount.`)});
+ const p=i&&num(rows[i-1].val.balance),d=num(v.deposit),w=num(v.withdrawal),b=num(v.balance);
+ if(i&&[p,d,w,b].every(x=>x!=null&&!isNaN(x))&&Math.abs(p+d-w-b)>.01)out.push(`Balance mismatch: ${p} + ${d} − ${w} = ${p+d-w}, but the balance reads ${b}.`);
+ if(r.note)out.push(r.note);
+ return out;
+}
+function status(rows,i){
+ const r=rows[i];
+ if(r.verified)return'Verified';
+ if(r.corrected)return'Corrected – Pending Verification';
+ const c=Object.values(r.conf||{}),min=c.length?Math.min(...c):null;
+ if(issues(rows,i).length||(min!=null&&min<70))return'Needs Review';
+ return min==null?'No issues flagged':min<90?'Medium Confidence':'High Confidence';
+}
+const tone=s=>s==='Verified'?'bg-green-100 text-green-800':s==='Needs Review'?'bg-orange-100 text-orange-800':s==='Medium Confidence'?'bg-yellow-100 text-yellow-800':'bg-sky-100 text-sky-900';
+
+function sample(){
+ const data=[['01/12/2026','Opening Balance','1000','0','1000'],['05/12/2026','Monthly Savings','500','0','1500'],['12/12/2026','Emergency Loan','0','300','1200'],['19/12/2026','Monthly Savings','500','0','1700'],['26/12/2026','Loan Repayment','300','0','2000']];
+ const x=[20,140,370,470,580];
+ const line=(a,y)=>a.map((t,i)=>`<text x="${x[i]}" y="${y}">${t}</text>`).join('');
+ const svg=`<svg xmlns="http://www.w3.org/2000/svg" width="680" height="330" font-family="cursive" font-size="16"><rect width="680" height="330" fill="#fdfbf0"/><text x="20" y="30">SAMPLE PASSBOOK (demonstration data)</text>${line(['Date','Particulars','Deposit','Withdraw','Balance'],70)}${data.map((r,i)=>line(r,115+i*42)+`<path d="M15 ${127+i*42}H665" stroke="#9bb"/>`).join('')}</svg>`;
+ const rows=data.map(a=>{const val=Object.fromEntries(F.map((k,i)=>[k,a[i]]));return{val,orig:{...val},conf:{}}});
+ rows[2].val.withdrawal=rows[2].orig.withdrawal='800';
+ rows[2].note='Sample flag: withdrawal is deliberately wrong. Compare with the image.';
+ return{id:Date.now(),name:'Sample passbook (demo data)',at:now(),demo:true,pages:['data:image/svg+xml,'+encodeURIComponent(svg)],rows};
+}
+
+async function toPages(file){
+ if(file.type==='application/pdf'){
+  pdfjsLib.GlobalWorkerOptions.workerSrc='https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+  const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer()}).promise,out=[];
+  for(let n=1;n<=pdf.numPages;n++){const p=await pdf.getPage(n),vp=p.getViewport({scale:2}),c=document.createElement('canvas');c.width=vp.width;c.height=vp.height;await p.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;out.push(c.toDataURL('image/jpeg',.8))}
+  return out;
+ }
+ const img=new Image();img.src=URL.createObjectURL(file);await img.decode();
+ const k=Math.min(1,1600/Math.max(img.width,img.height)),c=document.createElement('canvas');c.width=img.width*k;c.height=img.height*k;c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+ return[c.toDataURL('image/jpeg',.85)];
+}
+function parse(lines){
+ return lines.flatMap(l=>{
+  const w=l.words;if(!w.length||!/^\d{1,2}[\/.-]\d/.test(w[0].text))return[];
+  let e=w.length;const nums=[];
+  while(e>1&&nums.length<3&&/^[₹]?[\dOoIlSB,]+(\.\d+)?$/.test(w[e-1].text))nums.unshift(w[--e]);
+  const val={date:w[0].text,description:w.slice(1,e).map(x=>x.text).join(' '),deposit:'',withdrawal:'',balance:''};
+  const conf={date:w[0].confidence};if(e>1)conf.description=Math.min(...w.slice(1,e).map(x=>x.confidence));
+  let note='';
+  const put=(k,x)=>{val[k]=x.text.replace(/[,₹]/g,'');conf[k]=x.confidence};
+  if(nums.length===3){put('deposit',nums[0]);put('withdrawal',nums[1]);put('balance',nums[2])}
+  else if(nums.length){put('balance',nums[nums.length-1]);if(nums.length===2)note=`Read amount ${nums[0].text}, but its column is unclear. Enter it as deposit or withdrawal, and 0 in the other.`}
+  return[{val,orig:{...val},conf,note}];
+ });
+}
+
+function Review({doc,save,note}){
+ const [page,setPage]=useState(0),[zoom,setZoom]=useState(1),[rot,setRot]=useState(0),[edit,setEdit]=useState(null),[filter,setFilter]=useState('All'),[sort,setSort]=useState('');
+ const rows=doc.rows;
+ const change=(i,patch,msg,hist)=>save({...doc,rows:rows.map((r,j)=>j===i?{...r,...patch}:r)},msg,hist);
+ const commit=async()=>{const{i,k,v}=edit,r=rows[i];if(v===r.val[k])return setEdit(null);
+  const done=await change(i,{val:{...r.val,[k]:v},corrected:true,verified:false,note:'',conf:{...r.conf,[k]:100},undo:[...(r.undo||[]),{val:r.val,conf:r.conf,note:r.note,corrected:r.corrected}]},`Transaction corrected (${k})`,{doc:doc.id,row:i+1,field:k,original:r.orig[k],from:r.val[k],to:v,at:now()});if(done)setEdit(null)};
+ const undo=i=>{const r=rows[i],u=r.undo.at(-1),k=F.find(k=>u.val[k]!==r.val[k]);change(i,{...u,verified:false,undo:r.undo.slice(0,-1)},'Correction undone',{doc:doc.id,row:i+1,field:k,original:r.orig[k],from:r.val[k],to:u.val[k],at:now()})};
+ let list=rows.map((r,i)=>({r,i,s:status(rows,i)})).filter(x=>filter==='All'||x.s.startsWith(filter));
+ if(sort==='date')list.sort((a,b)=>a.r.val.date.split(/\D/).reverse().join('').localeCompare(b.r.val.date.split(/\D/).reverse().join('')));
+ if(sort==='status')list.sort((a,b)=>a.s.localeCompare(b.s));
+ const csv=()=>{const q=x=>`"${String(x).replace(/^[=+\-@]/,"'$&").replace(/"/g,'""')}"`;const a=document.createElement('a');a.href=URL.createObjectURL(new Blob(['\ufeff'+[[...F,'status'],...rows.map((r,i)=>[...F.map(k=>r.val[k]),status(rows,i)])].map(l=>l.map(q).join(',')).join('\n')],{type:'text/csv'}));a.download='passbook.csv';a.click();note('Document exported (CSV)')};
+ return <div className="grid xl:grid-cols-5 gap-4">
+  <div className="card xl:col-span-2 noprint">
+   <div className="flex flex-wrap gap-2 mb-2">
+    {[['Zoom in',()=>setZoom(zoom+.25)],['Zoom out',()=>setZoom(Math.max(.5,zoom-.25))],['Rotate',()=>setRot(rot+90)],['Previous',()=>setPage(Math.max(0,page-1))],['Next',()=>setPage(Math.min(doc.pages.length-1,page+1))]].map(([t,f])=><button key={t} className="btn alt" onClick={f}>{t}</button>)}
+    <span className="text-sm self-center">Page {page+1} of {doc.pages.length}</span>
+   </div>
+   <div className="overflow-auto h-96 bg-slate-200"><img alt="Original passbook" src={doc.pages[page]} style={{width:zoom*100+'%',maxWidth:'none',transform:`rotate(${rot}deg)`}}/></div>
+  </div>
+  <div className="card xl:col-span-3 overflow-x-auto">
+   <h2 className="font-semibold">{doc.name}</h2>
+   <div className="flex flex-wrap gap-2 my-2 noprint">
+    <select className="border rounded p-1" value={filter} onChange={e=>setFilter(e.target.value)}>{['All','Needs Review','Corrected','Verified'].map(x=><option key={x}>{x}</option>)}</select>
+    <select className="border rounded p-1" value={sort} onChange={e=>setSort(e.target.value)}><option value="">Passbook order</option><option value="date">Sort by date</option><option value="status">Sort by status</option></select>
+    <button className="btn alt" onClick={csv}>Export CSV</button>
+    <button className="btn alt" onClick={()=>{note('Document exported (PDF)');print()}}>Export PDF</button>
+   </div>
+   <table className="w-full text-sm"><thead><tr className="border-b">{[...F,'status'].map(h=><th key={h} className="capitalize">{h}</th>)}<th className="noprint">Actions</th></tr></thead>
+   <tbody>{list.map(({r,i,s})=>{const probs=issues(rows,i);return <React.Fragment key={i}>
+    <tr className="border-t">{F.map(k=>{const c=r.conf[k],bad=!r.verified&&(r.val[k]===''||(c!=null&&c<90)||(r.note&&k==='withdrawal'&&doc.demo));
+     return <td key={k} className={bad?'bg-orange-100':''}>{edit&&edit.i===i&&edit.k===k?<div><input autoFocus className="border w-24 p-1" value={edit.v} onChange={e=>setEdit({...edit,v:e.target.value})} onKeyDown={e=>{if(e.key==='Enter')commit();if(e.key==='Escape')setEdit(null)}}/><button className="btn mr-1" onClick={commit}>Save correction</button><button className="btn alt" onClick={()=>setEdit(null)}>Cancel</button></div>
+      :<button title={c!=null?`Confidence ${Math.round(c)}%`:'Click to edit'} onClick={()=>setEdit({i,k,v:r.val[k]})}>{bad&&'⚠ '}{r.val[k]===''?'—':r.val[k]}</button>}</td>})}
+     <td><span className={'rounded px-2 text-xs '+tone(s)}>{s}</span></td>
+     <td className="noprint whitespace-nowrap"><button className="btn mr-1" disabled={r.verified||!validDate(r.val.date)||['deposit','withdrawal','balance'].some(k=>r.val[k]===''||!(num(r.val[k])>=0))} onClick={()=>change(i,{verified:true},'Transaction verified')}>Verify</button>{r.undo?.length>0&&<button className="btn alt" onClick={()=>undo(i)}>Undo</button>}</td></tr>
+    {probs.length>0&&<tr><td colSpan="7" className="text-orange-700 text-xs capitalize-first">⚠ {probs.join(' ')}</td></tr>}
+   </React.Fragment>})}</tbody></table>
+  </div></div>;
+}
+
+function App(){
+ const [db,setDb]=useState(blank),[ready,setReady]=useState(false),[ok,setOk]=useState(''),[saving,setSaving]=useState(false),[tab,setTab]=useState('Dashboard'),[cur,setCur]=useState(null),[file,setFile]=useState(null),[busy,setBusy]=useState(''),[err,setErr]=useState(''),[q,setQ]=useState(''),[del,setDel]=useState(null),[only,setOnly]=useState(false);
+ const fail=e=>{setOk('');setErr('Firestore error: '+(e.code?e.code+' — ':'')+e.message)};
+ useEffect(()=>{loadAll().then(d=>{setDb(d);setReady(true);setOk(`Loaded ${d.docs.length} passbook(s) from Firestore.`)}).catch(fail)},[]);
+ const write=async(fn,msg)=>{setErr('');setOk('');setSaving(true);try{await fn();setOk(msg);return true}catch(e){fail(e);return false}finally{setSaving(false)}};
+ const addLog=l=>setDb(x=>({...x,log:[l,...x.log]}));
+ const note=async(m,d=cur)=>{const l=entry(m,db.docs.find(y=>y.id===d)?.name);try{await wait(col('activity').doc().set(l));addLog(l)}catch(e){fail(e)}};
+ const add=d=>write(async()=>{const l=await createDoc(d);setDb(x=>({...x,docs:[d,...x.docs],log:[l,...x.log]}));setCur(d.id);setTab('Review Transactions')},'Passbook saved to Firestore.');
+ const save=(d,m,h)=>write(async()=>{const b=fs.batch(),l=entry(m,d.name),hh=h&&clean({...h,ts:Date.now()});putRows(b,d);if(hh)b.set(col('correction_history').doc(),hh);b.set(col('activity').doc(),l);await wait(b.commit());setDb(x=>({...x,docs:x.docs.map(y=>y.id===d.id?d:y),history:hh?[hh,...x.history]:x.history,log:[l,...x.log]}))},m+'. Saved to Firestore.');
+ const test=()=>write(async()=>{const r=col('tests').doc(),v=Date.now();await wait(r.set({v}));const got=await wait(r.get({source:'server'}));if(got.data()?.v!==v)throw new Error('Read back did not match.');await wait(r.delete())},'Test passed: wrote, read back and deleted a Firestore document.');
+ const pick=f=>{setErr('');if(!f)return;if(!['image/jpeg','image/png','application/pdf'].includes(f.type))return setErr('Use a JPG, PNG or PDF file.');if(!f.size||f.size>10e6)return setErr('The file must be non-empty and under 10 MB.');setFile({f,url:URL.createObjectURL(f)})};
+ const run=async()=>{setErr('');let w;try{setBusy('Preparing pages');const pages=await toPages(file.f);note('OCR processing started: '+file.f.name,null);setBusy('Reading text (first run downloads the OCR model)');w=await Tesseract.createWorker('eng');let rows=[];for(const p of pages){const{data}=await w.recognize(p);rows.push(...parse(data.lines))}
+   if(!rows.length)throw new Error('No transaction rows found. Try a flat, sharp, well-lit photo with the date at the start of each row, then process again.');
+   note('OCR processing completed: '+file.f.name,null);if(await add({id:Date.now(),name:file.f.name,at:now(),pages,rows}))setFile(null)}catch(e){setErr('OCR failed: '+(e?.message||e))}finally{await w?.terminate?.();setBusy('')}};
+ const all=db.docs.flatMap(d=>d.rows.map((_,i)=>status(d.rows,i))),ver=all.filter(s=>s==='Verified').length,need=all.filter(s=>s==='Needs Review'||s.startsWith('Corrected')).length;
+ const doc=db.docs.find(d=>d.id===cur)||db.docs[0];
+ const found=db.docs.filter(d=>(d.name+d.rows.map(r=>Object.values(r.val).join(' '))).toLowerCase().includes(q.toLowerCase())&&(!only||d.rows.some(r=>!r.verified)));
+ const open=id=>{setCur(id);setTab('Review Transactions')};
+ return <div className="min-h-screen">
+  <header className="noprint flex flex-wrap gap-3 items-center p-3 bg-[#14285a] text-white"><b className="text-lg">PassbookAI</b><span className="text-sky-200 text-sm">Digitize. Review. Verify.</span>
+   <input className="ml-auto rounded px-2 py-1 text-slate-800" placeholder="Search records" value={q} onChange={e=>{setQ(e.target.value);setTab('Saved Records')}}/><button aria-label="Pending reviews" onClick={()=>{setOnly(true);setTab('Saved Records')}}>🔔 {need}</button><button onClick={()=>setTab('Settings')}>👤 {db.name}</button></header>
+  <div className="md:flex">
+   <nav className="noprint flex md:flex-col overflow-x-auto md:w-52 p-2 gap-1">{['Dashboard','Upload Passbook','Review Transactions','Saved Records','Activity History','Settings'].map(t=><button key={t} onClick={()=>setTab(t)} className={'text-left whitespace-nowrap rounded-lg px-3 py-2 '+(tab===t?'bg-sky-200 font-semibold':'')}>{t}</button>)}</nav>
+   <main className={"flex-1 p-3 space-y-4 min-w-0 "+(!ready||saving?"pointer-events-none opacity-70":"")}>
+    {saving&&<div className="card">Saving to Firestore…</div>}{ok&&<div className="card bg-green-100 text-green-800">{ok}</div>}{!ready&&!err&&<div className="card">Connecting to Firestore…</div>}
+    {err&&<div className="bg-red-100 text-red-800 card">{err}</div>}
+    {tab==='Dashboard'&&<><div className="grid grid-cols-2 lg:grid-cols-4 gap-3">{[['Passbooks uploaded',db.docs.length],['Transactions extracted',all.length],['Requiring review',need],['Verified',ver]].map(([t,n])=><div className="card" key={t}><div className="text-3xl font-bold text-[#14285a]">{n}</div>{t}</div>)}</div>
+     <div className="card"><b>Verification progress</b>{[['Verified',ver,'bg-green-500'],['Needs attention',need,'bg-orange-400'],['Unverified, no flags',all.length-ver-need,'bg-sky-400']].map(([t,n,c])=><div key={t} className="text-sm mt-2">{t}: {n}<div className={'h-3 rounded '+c} style={{width:(n/(all.length||1)*100)+'%'}}/></div>)}</div>
+     <button className="btn" onClick={()=>setTab('Upload Passbook')}>Upload New Passbook</button> <button className="btn alt" onClick={()=>add(sample())}>Open sample passbook</button>
+     <div className="card"><b>Recent activity</b>{db.log.slice(0,6).map((l,i)=><div key={i} className="text-sm">{l.at}: {l.m}</div>)||null}{!db.log.length&&<p className="text-sm">Nothing yet. Open the sample passbook to try the workflow.</p>}</div></>}
+    {tab==='Upload Passbook'&&<div className="card space-y-3" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();pick(e.dataTransfer.files[0])}}>
+     <div className="border-2 border-dashed rounded-xl p-8 text-center">Drag a JPG, PNG or PDF here, or <input type="file" accept=".jpg,.jpeg,.png,.pdf" onChange={e=>pick(e.target.files[0])}/></div>
+     {file&&<><p>{file.f.name} ({(file.f.size/1024).toFixed(0)} KB)</p>{file.f.type==='application/pdf'?<iframe title="Preview" className="w-full h-72" src={file.url}/>:<img alt="Preview" className="max-h-72" src={file.url}/>}<button className="btn" disabled={!!busy} onClick={run}>Process passbook</button> <button className="btn alt" disabled={!!busy} onClick={()=>setFile(null)}>Remove file</button></>}
+     {busy&&<p className="animate-pulse">{busy}…</p>}</div>}
+    {tab==='Review Transactions'&&(doc?<><Review key={doc.id} doc={doc} save={save} note={m=>note(m,doc.id)}/><div className="card text-sm"><b>Correction history</b>{db.history.filter(h=>h.doc===doc.id).map((h,i)=><div key={i}>Row {h.row}, {h.field}: {h.from||'—'} → {h.to||'—'} (original OCR: {h.original||'—'}), {h.at}</div>)}</div></>:<div className="card">Upload a passbook or open the sample from the Dashboard.</div>)}
+    {tab==='Saved Records'&&<div className="space-y-3"><label><input type="checkbox" checked={only} onChange={e=>setOnly(e.target.checked)}/> Pending only</label>{found.map(d=>{const v=d.rows.filter(r=>r.verified).length;return <div className="card flex flex-wrap gap-3 items-center" key={d.id}><div className="mr-auto"><b>{d.name}</b><div className="text-sm">{d.at}. {d.rows.length} transactions, {v} verified, {d.rows.length-v} pending. {v===d.rows.length?'Complete':'In review'}</div></div><button className="btn" onClick={()=>open(d.id)}>Open and history</button><button className="btn alt" onClick={()=>{if(del!==d.id)return setDel(d.id);write(async()=>{const l=await removeDoc(d);setDb(x=>({...x,docs:x.docs.filter(y=>y.id!==d.id),history:x.history.filter(h=>h.doc!==d.id),log:[l,...x.log]}))},'Deleted from Firestore.')}}>{del===d.id?'Confirm delete':'Delete'}</button></div>})}{!found.length&&<p>No matching records.</p>}</div>}
+    {tab==='Activity History'&&<div className="card text-sm">{db.log.map((l,i)=><div key={i} className="border-b py-1">{l.at}: {l.m}</div>)}{!db.log.length&&'No activity yet.'}</div>}
+    {tab==='Settings'&&<div className="card space-y-2"><label>Your name <input className="border p-1" value={db.name} onChange={e=>setDb({...db,name:e.target.value})}/></label> <button className="btn" onClick={()=>write(()=>wait(home().set({name:db.name},{merge:true})),'Name saved to Firestore.')}>Save name</button> <button className="btn alt" onClick={test}>Test Firestore</button><label className="hidden"></label><p className="text-sm">Records are stored in Cloud Firestore under this browser’s anonymous sign-in.</p></div>}
+   </main></div></div>;
+}
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script></body></html>
