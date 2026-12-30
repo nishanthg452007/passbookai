@@ -11,10 +11,12 @@
 <script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-auth-compat.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/firebase@10.14.1/firebase-firestore-compat.js"></script>
 
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 <style>
-.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:16px}
-.btn{background:#14285a;color:#fff;border-radius:8px;padding:6px 14px;font-size:14px}.btn:disabled{opacity:.4}
-.alt{background:#e0f0ff;color:#14285a}
+body{font-family:'Plus Jakarta Sans',system-ui,sans-serif;background:linear-gradient(180deg,#eef4ff,#f8fafc 320px) fixed}
+.card{background:#fff;border:1px solid #e6edf7;border-radius:18px;padding:20px;box-shadow:0 8px 24px -14px rgba(20,40,90,.25)}
+.btn{background:linear-gradient(135deg,#1d3a8a,#2563eb);color:#fff;border-radius:10px;padding:8px 16px;font-size:14px;font-weight:600;transition:.15s}.btn:hover{transform:translateY(-1px);box-shadow:0 8px 16px -8px #2563eb}.btn:disabled{opacity:.4}
+.btn.alt{background:#e8f1ff;color:#14285a}input,select{outline-color:#2563eb}tbody tr:hover{background:#f5f9ff}thead th{color:#64748b;font-size:11px;text-transform:uppercase;letter-spacing:.05em}
 td,th{padding:6px;text-align:left;vertical-align:top}
 @media print{.noprint{display:none!important}}
 </style></head><body class="bg-slate-100 text-slate-800"><div id="root"></div>
@@ -151,6 +153,9 @@ function Review({doc,save,note}){
   </div></div>;
 }
 
+const PATHS={Dashboard:'M3 3h8v8H3zM13 3h8v5h-8zM13 12h8v9h-8zM3 15h8v6H3z','Upload Passbook':'M12 16V4m-5 5 5-5 5 5M4 20h16','Review Transactions':'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm10 17-5-5','Saved Records':'M4 4h16v5H4zM6 9v11h12V9M10 13h4','Activity History':'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zm0 4v5l4 2',Settings:'M4 7h10m4 0h2M4 17h4m4 0h8M16 5v4M10 15v4',check:'M5 12l5 5L20 7'};
+const Icon=({n,s=18})=><svg width={s} height={s} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="inline shrink-0"><path d={PATHS[n]}/></svg>;
+
 function App(){
  const [db,setDb]=useState(blank),[ready,setReady]=useState(false),[ok,setOk]=useState(''),[saving,setSaving]=useState(false),[tab,setTab]=useState('Dashboard'),[cur,setCur]=useState(null),[file,setFile]=useState(null),[busy,setBusy]=useState(''),[err,setErr]=useState(''),[q,setQ]=useState(''),[del,setDel]=useState(null),[only,setOnly]=useState(false);
  const fail=e=>{setOk('');setErr('Firestore error: '+(e.code?e.code+' — ':'')+e.message)};
@@ -170,16 +175,16 @@ function App(){
  const found=db.docs.filter(d=>(d.name+d.rows.map(r=>Object.values(r.val).join(' '))).toLowerCase().includes(q.toLowerCase())&&(!only||d.rows.some(r=>!r.verified)));
  const open=id=>{setCur(id);setTab('Review Transactions')};
  return <div className="min-h-screen">
-  <header className="noprint flex flex-wrap gap-3 items-center p-3 bg-[#14285a] text-white"><b className="text-lg">PassbookAI</b><span className="text-sky-200 text-sm">Digitize. Review. Verify.</span>
-   <input className="ml-auto rounded px-2 py-1 text-slate-800" placeholder="Search records" value={q} onChange={e=>{setQ(e.target.value);setTab('Saved Records')}}/><button aria-label="Pending reviews" onClick={()=>{setOnly(true);setTab('Saved Records')}}>🔔 {need}</button><button onClick={()=>setTab('Settings')}>👤 {db.name}</button></header>
+  <header className="noprint flex flex-wrap gap-3 items-center px-5 py-3 bg-gradient-to-r from-[#0b1a44] to-[#1d3a8a] text-white shadow-lg"><span className="bg-sky-400 text-[#0b1a44] rounded-xl p-2 leading-none"><Icon n="check"/></span><b className="text-xl font-extrabold">Passbook<span className="text-sky-300">AI</span></b><span className="text-sky-200 text-sm">Digitize. Review. Verify.</span>
+   <input className="ml-auto rounded-full px-4 py-2 text-sm text-slate-800 w-56" placeholder="Search records" value={q} onChange={e=>{setQ(e.target.value);setTab('Saved Records')}}/><button aria-label="Pending reviews" onClick={()=>{setOnly(true);setTab('Saved Records')}}>🔔 {need}</button><button onClick={()=>setTab('Settings')}>👤 {db.name}</button></header>
   <div className="md:flex">
-   <nav className="noprint flex md:flex-col overflow-x-auto md:w-52 p-2 gap-1">{['Dashboard','Upload Passbook','Review Transactions','Saved Records','Activity History','Settings'].map(t=><button key={t} onClick={()=>setTab(t)} className={'text-left whitespace-nowrap rounded-lg px-3 py-2 '+(tab===t?'bg-sky-200 font-semibold':'')}>{t}</button>)}</nav>
+   <nav className="noprint flex md:flex-col overflow-x-auto md:w-60 p-3 gap-1">{['Dashboard','Upload Passbook','Review Transactions','Saved Records','Activity History','Settings'].map(t=><button key={t} onClick={()=>setTab(t)} className={'flex items-center gap-3 text-left whitespace-nowrap rounded-xl px-4 py-3 text-sm font-medium '+(tab===t?'bg-[#14285a] text-white shadow-md':'text-slate-600 hover:bg-white')}><Icon n={t}/>{t}</button>)}</nav>
    <main className={"flex-1 p-3 space-y-4 min-w-0 "+(!ready||saving?"pointer-events-none opacity-70":"")}>
     {saving&&<div className="card">Saving to Firestore…</div>}{ok&&<div className="card bg-green-100 text-green-800">{ok}</div>}{!ready&&!err&&<div className="card">Connecting to Firestore…</div>}
     {err&&<div className="bg-red-100 text-red-800 card">{err}</div>}
-    {tab==='Dashboard'&&<><div className="grid grid-cols-2 lg:grid-cols-4 gap-3">{[['Passbooks uploaded',db.docs.length],['Transactions extracted',all.length],['Requiring review',need],['Verified',ver]].map(([t,n])=><div className="card" key={t}><div className="text-3xl font-bold text-[#14285a]">{n}</div>{t}</div>)}</div>
-     <div className="card"><b>Verification progress</b>{[['Verified',ver,'bg-green-500'],['Needs attention',need,'bg-orange-400'],['Unverified, no flags',all.length-ver-need,'bg-sky-400']].map(([t,n,c])=><div key={t} className="text-sm mt-2">{t}: {n}<div className={'h-3 rounded '+c} style={{width:(n/(all.length||1)*100)+'%'}}/></div>)}</div>
-     <button className="btn" onClick={()=>setTab('Upload Passbook')}>Upload New Passbook</button> <button className="btn alt" onClick={()=>add(sample())}>Open sample passbook</button>
+    {tab==='Dashboard'&&<><div className="rounded-3xl p-6 text-white bg-gradient-to-br from-[#14285a] via-[#1d3a8a] to-[#0ea5e9] flex flex-wrap items-center gap-4"><div className="mr-auto"><h1 className="text-2xl font-extrabold">Digitize. Review. Verify.</h1><p className="text-sky-100 text-sm mt-1">Turn paper passbooks into records your club can check.</p></div><button className="bg-white text-[#14285a] font-bold rounded-xl px-5 py-3" onClick={()=>setTab('Upload Passbook')}>Upload New Passbook</button><button className="border border-white/50 rounded-xl px-5 py-3" onClick={()=>add(sample())}>Open sample passbook</button></div>
+     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">{[['Passbooks uploaded',db.docs.length,'Upload Passbook','bg-blue-100 text-blue-700'],['Transactions extracted',all.length,'Saved Records','bg-sky-100 text-sky-700'],['Requiring review',need,'Review Transactions','bg-orange-100 text-orange-700'],['Verified',ver,'check','bg-green-100 text-green-700']].map(([t,n,ic,c])=><div className="card" key={t}><span className={'inline-block rounded-xl p-2 leading-none '+c}><Icon n={ic}/></span><div className="text-3xl font-extrabold text-[#14285a] mt-3">{n}</div><div className="text-sm text-slate-500">{t}</div></div>)}</div>
+     <div className="card flex flex-wrap items-center gap-8"><div className="w-36 h-36 rounded-full grid place-items-center" style={{background:all.length?`conic-gradient(#22c55e 0 ${ver/all.length*100}%,#fb923c 0 ${(ver+need)/all.length*100}%,#38bdf8 0)`:'#e2e8f0'}}><div className="w-24 h-24 rounded-full bg-white grid place-items-center text-xl font-extrabold">{all.length?Math.round(ver/all.length*100):0}%</div></div><div className="space-y-2 text-sm"><b className="text-base">Verification progress</b>{[['Verified',ver,'bg-green-500'],['Needs attention',need,'bg-orange-400'],['Unverified, no flags',all.length-ver-need,'bg-sky-400']].map(([t,n,c])=><div key={t}><span className={'inline-block w-3 h-3 rounded-full mr-2 '+c}/>{t}: <b>{n}</b></div>)}</div></div>
      <div className="card"><b>Recent activity</b>{db.log.slice(0,6).map((l,i)=><div key={i} className="text-sm">{l.at}: {l.m}</div>)||null}{!db.log.length&&<p className="text-sm">Nothing yet. Open the sample passbook to try the workflow.</p>}</div></>}
     {tab==='Upload Passbook'&&<div className="card space-y-3" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();pick(e.dataTransfer.files[0])}}>
      <div className="border-2 border-dashed rounded-xl p-8 text-center">Drag a JPG, PNG or PDF here, or <input type="file" accept=".jpg,.jpeg,.png,.pdf" onChange={e=>pick(e.target.files[0])}/></div>
